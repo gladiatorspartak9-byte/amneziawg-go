@@ -590,6 +590,8 @@ func TestBatchSize(t *testing.T) {
 
 	if err := dev.IpcSet(cfgs[0]); err != nil { t.Fatalf("IpcSet: %v", err) }
 	if err := dev.PrepareUp(); err != nil { t.Fatalf("PrepareUp: %v", err) }
+	if err := dev.Up(); err == nil { t.Fatal("Up must not silently accept an unprotected prepared device") }
+	if !dev.IsPrepared() { t.Fatal("rejected Up changed prepared state") }
 	if !dev.IsPrepared() { t.Fatal("device is not marked prepared") }
 	if dev.net.netlinkCancel != nil { t.Fatal("route listener started before socket protection") }
 	if len(dev.net.pendingRecvFns) == 0 { t.Fatal("prepared bind did not retain receive callbacks") }
