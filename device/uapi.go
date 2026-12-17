@@ -235,6 +235,13 @@ func (device *Device) IpcSetOperation(r io.Reader) (err error) {
 	device.ipcMutex.Lock()
 	defer device.ipcMutex.Unlock()
 
+	// Keep the UDP sockets stable between Java's descriptor retrieval/protect
+	// calls and FinishUp. Configuration writes can reopen the bind, invalidating
+	// a descriptor that Java has already protected.
+	if device.IsPrepared() {
+		return ipcErrorf(ipc.IpcErrorInvalid, "device activation in progress")
+	}
+
 	defer func() {
 		if err != nil {
 			device.log.Errorf("%v", err)
