@@ -593,6 +593,7 @@ func TestBatchSize(t *testing.T) {
 	if err := dev.Up(); err == nil { t.Fatal("Up must not silently accept an unprotected prepared device") }
 	if !dev.IsPrepared() { t.Fatal("rejected Up changed prepared state") }
 	if !dev.IsPrepared() { t.Fatal("device is not marked prepared") }
+	if err := dev.IpcSet(cfgs[0]); err == nil { t.Fatal("UAPI set must be rejected while socket protection is pending") }
 	if dev.net.netlinkCancel != nil { t.Fatal("route listener started before socket protection") }
 	if len(dev.net.pendingRecvFns) == 0 { t.Fatal("prepared bind did not retain receive callbacks") }
 	dev.peers.RLock()
@@ -602,6 +603,7 @@ func TestBatchSize(t *testing.T) {
 	dev.peers.RUnlock()
 
 	if err := dev.FinishUp(); err != nil { t.Fatalf("FinishUp: %v", err) }
+	if err := dev.IpcSet(cfgs[0]); err != nil { t.Fatalf("UAPI set should resume after FinishUp: %v", err) }
 	if dev.IsPrepared() { t.Fatal("device remains prepared after activation") }
 	if len(dev.net.pendingRecvFns) != 0 { t.Fatal("pending receive callbacks were not consumed") }
 	dev.peers.RLock()
