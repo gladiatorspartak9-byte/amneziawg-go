@@ -565,7 +565,7 @@ func (peer *ipcSetPeer) handlePostConfig() {
 	if peer.created {
 		peer.endpoint.disableRoaming = peer.device.net.brokenRoaming && peer.endpoint.val != nil
 	}
-	if peer.device.isUp() {
+	if peer.device.isUp() && !peer.device.IsPrepared() {
 		peer.Start()
 		if peer.pkaOn {
 			peer.SendKeepalive()
