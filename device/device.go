@@ -6,6 +6,7 @@
 package device
 
 import (
+	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,7 @@ type Device struct {
 		sync.RWMutex
 		bind          conn.Bind // bind interface
 		netlinkCancel *rwcancel.RWCancel
+		pendingRecvFns []conn.ReceiveFunc
 		port          uint16 // listening port
 		fwmark        uint32 // mark value (0 = disabled)
 		brokenRoaming bool
@@ -88,6 +90,7 @@ type Device struct {
 
 	ipcMutex sync.RWMutex
 	closed   chan struct{}
+	prepared atomic.Bool // sockets are open but receive/peer processing is deliberately paused
 	log      *Logger
 
 	junk struct {
@@ -214,21 +217,22 @@ func (device *Device) upLocked() error {
 		device.log.Errorf("Unable to update bind: %v", err)
 		return err
 	}
+	device.startPeersLocked()
+	return nil
+}
 
-	// The IPC set operation waits for peers to be created before calling Start() on them,
-	// so if there's a concurrent IPC set request happening, we should wait for it to complete.
-	device.ipcMutex.Lock()
-	defer device.ipcMutex.Unlock()
-
+// startPeersLocked starts peers after the UDP bind is ready. The caller must hold
+// device.ipcMutex so a concurrent UAPI update cannot leave a peer unstarted.
+func (device *Device) startPeersLocked() {
 	device.peers.RLock()
 	for _, peer := range device.peers.keyMap {
 		peer.Start()
 		if !peer.persistentKeepaliveInterval.Load().IsZero() {
 			peer.SendKeepalive()
 		}
+		peer.SendStagedPackets()
 	}
 	device.peers.RUnlock()
-	return nil
 }
 
 // downLocked attempts to bring the device down.
@@ -249,6 +253,95 @@ func (device *Device) downLocked() error {
 
 func (device *Device) Up() error {
 	return device.changeState(deviceStateUp)
+}
+
+// PrepareUp opens the UDP sockets and applies the fwmark, but deliberately does
+// not start receive goroutines, the route listener, or peers. Android must protect
+// every returned socket descriptor before calling FinishUp.
+func (device *Device) PrepareUp() error {
+	device.state.Lock()
+	defer device.state.Unlock()
+	state := device.deviceState()
+	if state == deviceStateClosed {
+		return errors.New("device closed")
+	}
+	if state == deviceStateUp {
+		if device.prepared.Load() {
+			return nil
+		}
+		return errors.New("device is already active")
+	}
+	device.state.state.Store(uint32(deviceStateUp))
+	device.prepared.Store(true)
+	if err := device.BindUpdate(); err != nil {
+		device.prepared.Store(false)
+		device.state.state.Store(uint32(deviceStateDown))
+		_ = device.downLocked()
+		return err
+	}
+	return nil
+}
+
+// FinishUp activates receive processing and peers. It must only be called after
+// the platform has successfully protected every UDP socket opened by PrepareUp.
+func (device *Device) FinishUp() error {
+	device.state.Lock()
+	defer device.state.Unlock()
+	if device.deviceState() != deviceStateUp || !device.prepared.Load() {
+		return errors.New("device is not awaiting activation")
+	}
+
+	// UAPI updates take ipcMutex before changing the bind. Match that ordering
+	// here so a concurrent listen_port update cannot deadlock activation.
+	device.ipcMutex.Lock()
+	defer device.ipcMutex.Unlock()
+
+	device.net.Lock()
+	netc := &device.net
+	if netc.bind == nil {
+		device.net.Unlock()
+		device.prepared.Store(false)
+		device.state.state.Store(uint32(deviceStateDown))
+		_ = device.downLocked()
+		return errors.New("prepared UDP bind is missing")
+	}
+	cancel, err := device.startRouteListener(netc.bind)
+	if err != nil {
+		_ = closeBindLocked(device)
+		device.net.Unlock()
+		device.prepared.Store(false)
+		device.state.state.Store(uint32(deviceStateDown))
+		_ = device.downLocked()
+		return err
+	}
+	netc.netlinkCancel = cancel
+
+	device.peers.RLock()
+	for _, peer := range device.peers.keyMap {
+		peer.markEndpointSrcForClearing()
+	}
+	device.peers.RUnlock()
+
+	recvFns := netc.pendingRecvFns
+	netc.pendingRecvFns = nil
+	device.net.stopping.Add(len(recvFns))
+	device.queue.decryption.wg.Add(len(recvFns))
+	device.queue.handshake.wg.Add(len(recvFns))
+	batchSize := netc.bind.BatchSize()
+	for _, fn := range recvFns {
+		go device.RoutineReceiveIncoming(batchSize, fn)
+	}
+	device.prepared.Store(false)
+	device.net.Unlock()
+
+	device.startPeersLocked()
+	device.log.Verbosef("Prepared UDP bind activated")
+	return nil
+}
+
+// IsPrepared reports whether the bind is staged and network processing is paused.
+func (device *Device) IsPrepared() bool {
+	return device.prepared.Load()
 }
 
 func (device *Device) Down() error {
@@ -481,11 +574,13 @@ func closeBindLocked(device *Device) error {
 	netc := &device.net
 	if netc.netlinkCancel != nil {
 		netc.netlinkCancel.Cancel()
+		netc.netlinkCancel = nil
 	}
 	if netc.bind != nil {
 		err = netc.bind.Close()
 	}
 	netc.stopping.Wait()
+	netc.pendingRecvFns = nil
 	return err
 }
 
@@ -526,58 +621,54 @@ func (device *Device) BindUpdate() error {
 	device.net.Lock()
 	defer device.net.Unlock()
 
-	// close existing sockets
+	prepared := device.prepared.Load()
 	if err := closeBindLocked(device); err != nil {
 		return err
 	}
-
-	// open new sockets
 	if !device.isUp() {
 		return nil
 	}
 
-	// bind to new port
-	var err error
-	var recvFns []conn.ReceiveFunc
 	netc := &device.net
-
-	recvFns, netc.port, err = netc.bind.Open(netc.port)
+	recvFns, port, err := netc.bind.Open(netc.port)
 	if err != nil {
 		netc.port = 0
 		return err
 	}
+	netc.port = port
 
-	netc.netlinkCancel, err = device.startRouteListener(netc.bind)
-	if err != nil {
-		netc.bind.Close()
-		netc.port = 0
-		return err
-	}
-
-	// set fwmark
 	if netc.fwmark != 0 {
-		err = netc.bind.SetMark(netc.fwmark)
-		if err != nil {
+		if err := netc.bind.SetMark(netc.fwmark); err != nil {
+			_ = closeBindLocked(device)
 			return err
 		}
 	}
 
-	// clear cached source addresses
+	if prepared {
+		// Keep the sockets dormant. FinishUp will install the route listener and
+		// start these receive callbacks only after Android has protected the FDs.
+		netc.pendingRecvFns = recvFns
+		return nil
+	}
+
+	netc.netlinkCancel, err = device.startRouteListener(netc.bind)
+	if err != nil {
+		_ = closeBindLocked(device)
+		return err
+	}
 	device.peers.RLock()
 	for _, peer := range device.peers.keyMap {
 		peer.markEndpointSrcForClearing()
 	}
 	device.peers.RUnlock()
 
-	// start receiving routines
 	device.net.stopping.Add(len(recvFns))
-	device.queue.decryption.wg.Add(len(recvFns)) // each RoutineReceiveIncoming goroutine writes to device.queue.decryption
-	device.queue.handshake.wg.Add(len(recvFns))  // each RoutineReceiveIncoming goroutine writes to device.queue.handshake
+	device.queue.decryption.wg.Add(len(recvFns))
+	device.queue.handshake.wg.Add(len(recvFns))
 	batchSize := netc.bind.BatchSize()
 	for _, fn := range recvFns {
 		go device.RoutineReceiveIncoming(batchSize, fn)
 	}
-
 	device.log.Verbosef("UDP bind has been updated")
 	return nil
 }
