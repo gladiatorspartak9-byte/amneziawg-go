@@ -219,20 +219,22 @@ func (device *Device) upLocked() error {
 	}
 	device.ipcMutex.Lock()
 	defer device.ipcMutex.Unlock()
-	device.startPeersLocked()
+	device.startPeersLocked(false)
 	return nil
 }
 
 // startPeersLocked starts peers after the UDP bind is ready. The caller must hold
 // device.ipcMutex so a concurrent UAPI update cannot leave a peer unstarted.
-func (device *Device) startPeersLocked() {
+func (device *Device) startPeersLocked(flushStaged bool) {
 	device.peers.RLock()
 	for _, peer := range device.peers.keyMap {
 		peer.Start()
 		if !peer.persistentKeepaliveInterval.Load().IsZero() {
 			peer.SendKeepalive()
 		}
-		peer.SendStagedPackets()
+		if flushStaged {
+			peer.SendStagedPackets()
+		}
 	}
 	device.peers.RUnlock()
 }
@@ -337,7 +339,7 @@ func (device *Device) FinishUp() error {
 	device.prepared.Store(false)
 	device.net.Unlock()
 
-	device.startPeersLocked()
+	device.startPeersLocked(true)
 	device.log.Verbosef("Prepared UDP bind activated")
 	return nil
 }
