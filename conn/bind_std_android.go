@@ -7,8 +7,6 @@ package conn
 import (
 	"net"
 	"runtime"
-	"syscall"
-
 	"golang.org/x/sys/unix"
 )
 
@@ -57,4 +55,3 @@ func (s *StdNetBind) PeekLookAtSocketFd6() (int, error) {
 	return peekSocketFD(s.ipv6)
 }
 
-var _ syscall.RawConn = (syscall.RawConn)(nil)
