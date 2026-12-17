@@ -190,6 +190,9 @@ func (device *Device) changeState(want deviceState) (err error) {
 	}
 	switch want {
 	case old:
+		if want == deviceStateUp && device.prepared.Load() {
+			return errors.New("device activation is pending; call FinishUp only after protecting UDP sockets")
+		}
 		return nil
 	case deviceStateUp:
 		device.state.state.Store(uint32(deviceStateUp))
