@@ -266,6 +266,13 @@ func (device *Device) Up() error {
 func (device *Device) PrepareUp() error {
 	device.state.Lock()
 	defer device.state.Unlock()
+
+	// Serialize the transition with UAPI set operations. Otherwise a set that
+	// observed prepared=false could reopen the bind after PrepareUp has exposed
+	// descriptors but before Java protects them.
+	device.ipcMutex.Lock()
+	defer device.ipcMutex.Unlock()
+
 	state := device.deviceState()
 	if state == deviceStateClosed {
 		return errors.New("device closed")
