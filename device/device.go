@@ -217,6 +217,8 @@ func (device *Device) upLocked() error {
 		device.log.Errorf("Unable to update bind: %v", err)
 		return err
 	}
+	device.ipcMutex.Lock()
+	defer device.ipcMutex.Unlock()
 	device.startPeersLocked()
 	return nil
 }
