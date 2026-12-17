@@ -213,12 +213,13 @@ func (device *Device) changeState(want deviceState) (err error) {
 // upLocked attempts to bring the device up and reports whether it succeeded.
 // The caller must hold device.state.mu and is responsible for updating device.state.state.
 func (device *Device) upLocked() error {
+	// Use the same ipcMutex -> net lock order as UAPI updates and FinishUp.
+	device.ipcMutex.Lock()
+	defer device.ipcMutex.Unlock()
 	if err := device.BindUpdate(); err != nil {
 		device.log.Errorf("Unable to update bind: %v", err)
 		return err
 	}
-	device.ipcMutex.Lock()
-	defer device.ipcMutex.Unlock()
 	device.startPeersLocked(false)
 	return nil
 }
