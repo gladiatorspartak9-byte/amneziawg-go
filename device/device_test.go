@@ -577,3 +577,51 @@ func TestBatchSize(t *testing.T) {
 		t.Errorf("expected batch size %d, got %d", want, got)
 	}
 }
+
+
+ // TestPreparedActivationPausesPeersAndReceivers verifies that PrepareUp opens
+ // the bind without starting packet processing, and FinishUp releases it.
+ func TestPreparedActivationPausesPeersAndReceivers(t *testing.T) {
+	cfgs, _ := genConfigs(t)
+	binds := bindtest.NewChannelBinds()
+	tunDevice := tuntest.NewChannelTUN()
+	dev := NewDevice(tunDevice.TUN(), binds[0], NewLogger(LogLevelError, "prepared-test: "))
+	defer dev.Close()
+
+	if err := dev.IpcSet(cfgs[0]); err != nil { t.Fatalf("IpcSet: %v", err) }
+	if err := dev.PrepareUp(); err != nil { t.Fatalf("PrepareUp: %v", err) }
+	if !dev.IsPrepared() { t.Fatal("device is not marked prepared") }
+	if dev.net.netlinkCancel != nil { t.Fatal("route listener started before socket protection") }
+	if len(dev.net.pendingRecvFns) == 0 { t.Fatal("prepared bind did not retain receive callbacks") }
+	dev.peers.RLock()
+	for _, peer := range dev.peers.keyMap {
+		if peer.isRunning.Load() { dev.peers.RUnlock(); t.Fatal("peer started before socket protection") }
+	}
+	dev.peers.RUnlock()
+
+	if err := dev.FinishUp(); err != nil { t.Fatalf("FinishUp: %v", err) }
+	if dev.IsPrepared() { t.Fatal("device remains prepared after activation") }
+	if len(dev.net.pendingRecvFns) != 0 { t.Fatal("pending receive callbacks were not consumed") }
+	dev.peers.RLock()
+	for _, peer := range dev.peers.keyMap {
+		if !peer.isRunning.Load() { dev.peers.RUnlock(); t.Fatal("peer was not started after activation") }
+	}
+	dev.peers.RUnlock()
+ }
+
+ // TestPreparedActivationCanBeAborted verifies fail-closed teardown before
+ // FinishUp: pending callbacks are discarded and the device returns DOWN.
+ func TestPreparedActivationCanBeAborted(t *testing.T) {
+	cfgs, _ := genConfigs(t)
+	binds := bindtest.NewChannelBinds()
+	tunDevice := tuntest.NewChannelTUN()
+	dev := NewDevice(tunDevice.TUN(), binds[0], NewLogger(LogLevelError, "prepared-abort-test: "))
+	defer dev.Close()
+
+	if err := dev.IpcSet(cfgs[0]); err != nil { t.Fatalf("IpcSet: %v", err) }
+	if err := dev.PrepareUp(); err != nil { t.Fatalf("PrepareUp: %v", err) }
+	if err := dev.Down(); err != nil { t.Fatalf("Down: %v", err) }
+	if dev.deviceState() != deviceStateDown { t.Fatalf("device state = %v, want DOWN", dev.deviceState()) }
+	if dev.IsPrepared() { t.Fatal("aborted device remains prepared") }
+	if len(dev.net.pendingRecvFns) != 0 { t.Fatal("aborted receive callbacks were not discarded") }
+ }
