@@ -71,7 +71,8 @@ func TestParseReserved(t *testing.T) {
 }
 
 func TestStripReservedField(t *testing.T) {
-	packet := []byte{byte(MessageTransportType), 0x3c, 0xbd, 0xaf, 0x10, 0x20}
+	packet := make([]byte, MessageTransportSize)
+	packet[0], packet[1], packet[2], packet[3] = byte(MessageTransportType), 0x3c, 0xbd, 0xaf
 	reserved, ok := stripReservedField(packet)
 	if !ok {
 		t.Fatal("stripReservedField() did not recognize a WireGuard transport frame")
@@ -87,12 +88,35 @@ func TestStripReservedField(t *testing.T) {
 		t.Fatal("rollback did not restore original reserved bytes")
 	}
 
+	for _, tc := range []struct {
+		name string
+		typeByte byte
+		size int
+	}{
+		{"initiation", byte(MessageInitiationType), MessageInitiationSize},
+		{"response", byte(MessageResponseType), MessageResponseSize},
+		{"cookie", byte(MessageCookieReplyType), MessageCookieReplySize},
+		{"transport", byte(MessageTransportType), MessageTransportSize},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := make([]byte, tc.size)
+			frame[0], frame[1], frame[2], frame[3] = tc.typeByte, 1, 2, 3
+			if _, ok := stripReservedField(frame); !ok {
+				t.Fatal("valid-size WireGuard frame was rejected")
+			}
+		})
+	}
+
 	junk := []byte{0x7f, 0x11, 0x22, 0x33}
 	if _, ok := stripReservedField(junk); ok {
 		t.Fatal("stripReservedField() accepted a non-WireGuard frame")
 	}
 	if junk[1] != 0x11 || junk[2] != 0x22 || junk[3] != 0x33 {
 		t.Fatal("non-WireGuard frame was modified")
+	}
+	shortTaggedTransport := []byte{byte(MessageTransportType), 0x11, 0x22, 0x33}
+	if _, ok := stripReservedField(shortTaggedTransport); ok {
+		t.Fatal("stripReservedField() accepted a truncated transport frame")
 	}
 	if _, ok := stripReservedField([]byte{1, 2, 3}); ok {
 		t.Fatal("stripReservedField() accepted a short frame")
