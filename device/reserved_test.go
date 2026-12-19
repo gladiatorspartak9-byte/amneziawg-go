@@ -98,7 +98,24 @@ func TestWarpReservedTagIsAppliedAfterMACAndStrippedBeforeVerification(t *testin
 		t.Fatal("failed to strip inbound WARP routing tag")
 	}
 	if !checker.CheckMAC1(packet) {
-		t.Fatal("WARP packet failed MAC1 after reserved bytes were cleared")
+		t.Fatal("WARP initiation failed MAC1 after reserved bytes were cleared")
+	}
+
+	// The same MAC ordering must hold for a response frame, not just initiation.
+	response := make([]byte, MessageResponseSize)
+	response[0] = byte(MessageResponseType)
+	generator.AddMacs(response)
+	if !applyReservedField(response, reserved) {
+		t.Fatal("failed to apply WARP routing tag to response")
+	}
+	if checker.CheckMAC1(response) {
+		t.Fatal("tagged response unexpectedly passed MAC1 before reserved bytes were cleared")
+	}
+	if _, ok := stripReservedField(response); !ok {
+		t.Fatal("failed to strip inbound WARP response routing tag")
+	}
+	if !checker.CheckMAC1(response) {
+		t.Fatal("WARP response failed MAC1 after reserved bytes were cleared")
 	}
 
 	// The opposite ordering is wrong for WARP: signing the non-zero tag and
