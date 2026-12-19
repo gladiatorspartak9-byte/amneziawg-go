@@ -678,17 +678,9 @@ func (device *Device) handlePeerLine(
 		peer.endpoint.val = endpoint
 
 	case "reserved":
-		parts := strings.Split(value, ",")
-		if len(parts) != 3 {
-			return ipcErrorf(ipc.IpcErrorInvalid, "reserved must contain exactly three decimal bytes")
-		}
-		var packed uint32
-		for i, part := range parts {
-			v, err := strconv.ParseUint(strings.TrimSpace(part), 10, 8)
-			if err != nil {
-				return ipcErrorf(ipc.IpcErrorInvalid, "invalid reserved byte %q: %w", part, err)
-			}
-			packed |= uint32(v) << (8 * i)
+		packed, err := parseReserved(value)
+		if err != nil {
+			return ipcErrorf(ipc.IpcErrorInvalid, "failed to parse reserved bytes: %w", err)
 		}
 		peer.reserved.Store(packed)
 
@@ -938,4 +930,22 @@ func (d *ipcSetDevice) mergeWithDevice(device *Device) error {
 	device.headerProtection.key = d.headerProtectionKey
 
 	return nil
+}
+
+
+// parseReserved validates and packs Cloudflare's three decimal reserved bytes.
+func parseReserved(value string) (uint32, error) {
+	parts := strings.Split(value, ",")
+	if len(parts) != 3 {
+		return 0, fmt.Errorf("expected exactly three decimal bytes")
+	}
+	var packed uint32
+	for i, part := range parts {
+		v, err := strconv.ParseUint(strings.TrimSpace(part), 10, 8)
+		if err != nil {
+			return 0, fmt.Errorf("invalid reserved byte %q: %w", part, err)
+		}
+		packed |= uint32(v) << (8 * i)
+	}
+	return packed, nil
 }
