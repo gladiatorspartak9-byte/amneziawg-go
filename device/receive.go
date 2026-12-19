@@ -165,6 +165,11 @@ func (device *Device) RoutineReceiveIncoming(
 				applyHash(packet[:4], packet[:4], typeHash)
 			}
 
+			// Cloudflare sets its per-registration routing tag in bytes 1..3
+			// after calculating the packet MAC. Strip it before MAC checks,
+			// message decoding, or transport receiver-index lookup.
+			clear(packet[1:4])
+
 			switch msgType {
 
 			// check if transport
