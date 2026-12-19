@@ -171,6 +171,9 @@ func (peer *Peer) SendHandshakeInitiation(isRetry bool) error {
 	if cip != nil {
 		cip.XORKeyStream(packet, packet)
 	}
+	// Tag only the actual authenticated initiation frame, never the junk
+	// packets prepended to the same UDP batch.
+	applyReservedField(packet, peer.reserved.Load())
 
 	trailer := buf[padding+MessageInitiationSize:]
 	rand.Read(trailer)
@@ -231,6 +234,7 @@ func (peer *Peer) SendHandshakeResponse() error {
 	if cip != nil {
 		cip.XORKeyStream(packet, packet)
 	}
+	applyReservedField(packet, peer.reserved.Load())
 
 	trailer := buf[padding+MessageResponseSize:]
 	rand.Read(trailer)
@@ -656,6 +660,9 @@ func (device *Device) RoutineEncryption(id int) {
 			if cip != nil {
 				cip.XORKeyStream(header, header)
 			}
+			// The transport header is already authenticated/encrypted. Apply the
+			// WARP routing tag only to this real frame, not arbitrary send buffers.
+			applyReservedField(header, elem.peer.reserved.Load())
 		}
 		elemsContainer.Unlock()
 	}
