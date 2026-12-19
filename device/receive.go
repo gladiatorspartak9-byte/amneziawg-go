@@ -156,6 +156,19 @@ func (device *Device) RoutineReceiveIncoming(
 			// get message padding and type based on information from S1-S4 and H1-H4
 			msgSize, msgType, padding := device.DeterminePacketTypeAndPadding(packet, typeHash)
 
+			// WARP uses stock WireGuard headers with a 24-bit routing tag in
+			// bytes 1..3. Only try this fallback when normal AmneziaWG header
+			// detection failed; ordinary AWG magic headers remain untouched.
+			if msgType == MessageUnknownType && cip == nil && len(packet) >= 4 &&
+				packet[0] >= byte(MessageInitiationType) && packet[0] <= byte(MessageTransportType) {
+				reserved := [3]byte{packet[1], packet[2], packet[3]}
+				clear(packet[1:4])
+				msgSize, msgType, padding = device.DeterminePacketTypeAndPadding(packet, typeHash)
+				if msgType == MessageUnknownType {
+					copy(packet[1:4], reserved[:])
+				}
+			}
+
 			packet = packet[padding:]
 			if msgType != MessageTransportType {
 				packet = packet[:msgSize]
@@ -164,11 +177,6 @@ func (device *Device) RoutineReceiveIncoming(
 			if cip != nil {
 				applyHash(packet[:4], packet[:4], typeHash)
 			}
-
-			// Cloudflare sets its per-registration routing tag in bytes 1..3
-			// after calculating the packet MAC. Strip it before MAC checks,
-			// message decoding, or transport receiver-index lookup.
-			clear(packet[1:4])
 
 			switch msgType {
 
