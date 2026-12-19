@@ -322,3 +322,17 @@ func applyReservedField(packet []byte, reserved uint32) bool {
 	packet[3] = byte(reserved >> 16)
 	return true
 }
+
+
+// stripReservedField removes the Cloudflare routing tag from a stock
+// WireGuard header and returns the original bytes for rollback if detection
+// later rejects the candidate frame.
+func stripReservedField(packet []byte) ([3]byte, bool) {
+	var reserved [3]byte
+	if len(packet) < 4 || packet[0] < byte(MessageInitiationType) || packet[0] > byte(MessageTransportType) {
+		return reserved, false
+	}
+	copy(reserved[:], packet[1:4])
+	clear(packet[1:4])
+	return reserved, true
+}
