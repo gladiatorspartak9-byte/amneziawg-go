@@ -40,6 +40,11 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
+const (
+	netTunQueueDepth = 1024
+	netTunQueueMaxWait = 5 * time.Millisecond
+)
+
 type netTun struct {
 	ep             *channel.Endpoint
 	stack          *stack.Stack
@@ -65,7 +70,7 @@ func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device,
 		ep:             channel.New(1024, uint32(mtu), ""),
 		stack:          stack.New(opts),
 		events:         make(chan tun.Event, 10),
-		incomingPacket: make(chan *buffer.View),
+		incomingPacket: make(chan *buffer.View, netTunQueueDepth),
 		done:           make(chan struct{}),
 		dnsServers:     dnsServers,
 		mtu:            mtu,
@@ -172,11 +177,21 @@ func (tun *netTun) WriteNotify() {
 	view := pkt.ToView()
 	pkt.DecRef()
 
-	// The gVisor notification may run concurrently with Close. Never close
-	// incomingPacket: a notification already in flight could otherwise panic
-	// while sending to it. The done channel safely releases blocked senders.
+	// Never park a gVisor packet-dispatch goroutine indefinitely: it may be
+	// part of the receive path that must make progress during reconfiguration.
+	// The bounded handoff mirrors the channel.Endpoint's own bounded queue.
 	select {
 	case tun.incomingPacket <- view:
+		return
+	default:
+	}
+
+	timer := time.NewTimer(netTunQueueMaxWait)
+	defer timer.Stop()
+	select {
+	case tun.incomingPacket <- view:
+	case <-timer.C:
+		view.Release()
 	case <-tun.done:
 		view.Release()
 	}
