@@ -159,13 +159,13 @@ func (device *Device) RoutineReceiveIncoming(
 			// WARP uses stock WireGuard headers with a 24-bit routing tag in
 			// bytes 1..3. Only try this fallback when normal AmneziaWG header
 			// detection failed; ordinary AWG magic headers remain untouched.
-			if msgType == MessageUnknownType && cip == nil && len(packet) >= 4 &&
-				packet[0] >= byte(MessageInitiationType) && packet[0] <= byte(MessageTransportType) {
-				reserved := [3]byte{packet[1], packet[2], packet[3]}
-				clear(packet[1:4])
-				msgSize, msgType, padding = device.DeterminePacketTypeAndPadding(packet, typeHash)
-				if msgType == MessageUnknownType {
-					copy(packet[1:4], reserved[:])
+			if msgType == MessageUnknownType && cip == nil {
+				reserved, tagged := stripReservedField(packet)
+				if tagged {
+					msgSize, msgType, padding = device.DeterminePacketTypeAndPadding(packet, typeHash)
+					if msgType == MessageUnknownType {
+						copy(packet[1:4], reserved[:])
+					}
 				}
 			}
 
