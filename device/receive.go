@@ -24,6 +24,7 @@ type QueueHandshakeElement struct {
 	packet   []byte
 	endpoint conn.Endpoint
 	buffer   *[MaxMessageSize]byte
+	reserved uint32 // Cloudflare routing tag captured from the incoming WireGuard header.
 }
 
 type QueueInboundElement struct {
@@ -155,6 +156,22 @@ func (device *Device) RoutineReceiveIncoming(
 
 			// get message padding and type based on information from S1-S4 and H1-H4
 			msgSize, msgType, padding := device.DeterminePacketTypeAndPadding(packet, typeHash)
+			var reservedTag uint32
+
+			// WARP uses stock WireGuard headers with a 24-bit routing tag in
+			// bytes 1..3. Only try this fallback when normal AmneziaWG header
+			// detection failed; ordinary AWG magic headers remain untouched.
+			if msgType == MessageUnknownType && cip == nil {
+				reserved, tagged := stripReservedField(packet)
+				if tagged {
+					reservedTag = uint32(reserved[0]) | uint32(reserved[1])<<8 | uint32(reserved[2])<<16
+					msgSize, msgType, padding = device.DeterminePacketTypeAndPadding(packet, typeHash)
+					if msgType == MessageUnknownType {
+						copy(packet[1:4], reserved[:])
+						reservedTag = 0
+					}
+				}
+			}
 
 			packet = packet[padding:]
 			if msgType != MessageTransportType {
@@ -255,6 +272,7 @@ func (device *Device) RoutineReceiveIncoming(
 				buffer:   bufsArrs[i],
 				packet:   packet,
 				endpoint: endpoints[i],
+				reserved: reservedTag,
 			}:
 				bufsArrs[i] = device.GetMessageBuffer()
 				bufs[i] = bufsArrs[i][:]

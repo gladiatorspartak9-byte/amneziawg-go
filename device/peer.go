@@ -55,6 +55,7 @@ type Peer struct {
 	}
 
 	cookieGenerator             CookieGenerator
+	reserved                    atomic.Uint32 // Cloudflare WARP 24-bit routing tag; zero for ordinary peers.
 	trieEntries                 list.List
 	persistentKeepaliveInterval AtomicUintRange
 	udpWindow                   atomic.Uint32
@@ -301,4 +302,53 @@ func (peer *Peer) markEndpointSrcForClearing() {
 		return
 	}
 	peer.endpoint.clearSrcOnTx = true
+}
+
+
+// applyReservedField writes Cloudflare's 24-bit routing tag into the three
+// reserved bytes of a known WireGuard frame. Callers must pass the actual
+// protocol frame (not a mixed batch containing AmneziaWG junk packets).
+func applyReservedField(packet []byte, reserved uint32) bool {
+	if len(packet) < 4 || reserved == 0 {
+		return false
+	}
+	switch uint32(packet[0]) {
+	case MessageInitiationType, MessageResponseType, MessageCookieReplyType, MessageTransportType:
+	default:
+		return false
+	}
+	packet[1] = byte(reserved)
+	packet[2] = byte(reserved >> 8)
+	packet[3] = byte(reserved >> 16)
+	return true
+}
+
+
+// stripReservedField removes the Cloudflare routing tag from a stock
+// WireGuard header and returns the original bytes for rollback if detection
+// later rejects the candidate frame.
+func stripReservedField(packet []byte) ([3]byte, bool) {
+	var reserved [3]byte
+	if len(packet) < 4 {
+		return reserved, false
+	}
+	minimum := 0
+	switch packet[0] {
+	case byte(MessageInitiationType):
+		minimum = MessageInitiationSize
+	case byte(MessageResponseType):
+		minimum = MessageResponseSize
+	case byte(MessageCookieReplyType):
+		minimum = MessageCookieReplySize
+	case byte(MessageTransportType):
+		minimum = MessageTransportSize
+	default:
+		return reserved, false
+	}
+	if len(packet) < minimum {
+		return reserved, false
+	}
+	copy(reserved[:], packet[1:4])
+	clear(packet[1:4])
+	return reserved, true
 }

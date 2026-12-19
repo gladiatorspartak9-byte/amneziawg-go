@@ -214,6 +214,9 @@ func (device *Device) IpcGetOperation(w io.Writer) error {
 			if keepalive := peer.persistentKeepaliveInterval.Load(); !keepalive.IsZero() {
 				sendf("persistent_keepalive_interval=%s", keepalive.ToString())
 			}
+			if reserved := peer.reserved.Load(); reserved != 0 {
+				sendf("reserved=%d,%d,%d", byte(reserved), byte(reserved>>8), byte(reserved>>16))
+			}
 
 			if relay := peer.relay.Load(); relay != nil {
 				if !relay.Key.IsZero() {
@@ -674,6 +677,13 @@ func (device *Device) handlePeerLine(
 		defer peer.endpoint.Unlock()
 		peer.endpoint.val = endpoint
 
+	case "reserved":
+		packed, err := parseReserved(value)
+		if err != nil {
+			return ipcErrorf(ipc.IpcErrorInvalid, "failed to parse reserved bytes: %w", err)
+		}
+		peer.reserved.Store(packed)
+
 	case "persistent_keepalive_interval":
 		device.log.Verbosef("%v - UAPI: Updating persistent keepalive interval", peer.Peer)
 
@@ -920,4 +930,22 @@ func (d *ipcSetDevice) mergeWithDevice(device *Device) error {
 	device.headerProtection.key = d.headerProtectionKey
 
 	return nil
+}
+
+
+// parseReserved validates and packs Cloudflare's three decimal reserved bytes.
+func parseReserved(value string) (uint32, error) {
+	parts := strings.Split(value, ",")
+	if len(parts) != 3 {
+		return 0, fmt.Errorf("expected exactly three decimal bytes")
+	}
+	var packed uint32
+	for i, part := range parts {
+		v, err := strconv.ParseUint(strings.TrimSpace(part), 10, 8)
+		if err != nil {
+			return 0, fmt.Errorf("invalid reserved byte %q: %w", part, err)
+		}
+		packed |= uint32(v) << (8 * i)
+	}
+	return packed, nil
 }
