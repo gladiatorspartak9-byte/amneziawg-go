@@ -16,7 +16,7 @@ func TestApplyReservedField(t *testing.T) {
 		{"cookie", make([]byte, MessageCookieReplySize), true},
 		{"transport", make([]byte, MessageTransportSize), true},
 		{"junk", make([]byte, 200), false},
-		{"short", make([]byte, 10), false},
+		{"short", make([]byte, 3), false},
 	}
 	cases[0].packet[0] = byte(MessageInitiationType)
 	cases[1].packet[0] = byte(MessageResponseType)
