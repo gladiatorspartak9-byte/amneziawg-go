@@ -329,7 +329,23 @@ func applyReservedField(packet []byte, reserved uint32) bool {
 // later rejects the candidate frame.
 func stripReservedField(packet []byte) ([3]byte, bool) {
 	var reserved [3]byte
-	if len(packet) < 4 || packet[0] < byte(MessageInitiationType) || packet[0] > byte(MessageTransportType) {
+	if len(packet) < 4 {
+		return reserved, false
+	}
+	minimum := 0
+	switch packet[0] {
+	case byte(MessageInitiationType):
+		minimum = MessageInitiationSize
+	case byte(MessageResponseType):
+		minimum = MessageResponseSize
+	case byte(MessageCookieReplyType):
+		minimum = MessageCookieReplySize
+	case byte(MessageTransportType):
+		minimum = MessageTransportSize
+	default:
+		return reserved, false
+	}
+	if len(packet) < minimum {
 		return reserved, false
 	}
 	copy(reserved[:], packet[1:4])
