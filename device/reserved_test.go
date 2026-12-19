@@ -1,0 +1,56 @@
+/* SPDX-License-Identifier: MIT */
+
+package device
+
+import "testing"
+
+func TestApplyReservedField(t *testing.T) {
+	reserved := uint32(0xAFBD3C)
+	cases := []struct {
+		name string
+		packet []byte
+		want bool
+	}{
+		{"initiation", make([]byte, MessageInitiationSize), true},
+		{"response", make([]byte, MessageResponseSize), true},
+		{"cookie", make([]byte, MessageCookieReplySize), true},
+		{"transport", make([]byte, MessageTransportSize), true},
+		{"junk", make([]byte, 200), false},
+		{"short", make([]byte, 10), false},
+	}
+	cases[0].packet[0] = byte(MessageInitiationType)
+	cases[1].packet[0] = byte(MessageResponseType)
+	cases[2].packet[0] = byte(MessageCookieReplyType)
+	cases[3].packet[0] = byte(MessageTransportType)
+	cases[4].packet[0] = 0x7f
+	cases[5].packet[0] = byte(MessageInitiationType)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := applyReservedField(tc.packet, reserved); got != tc.want {
+				t.Fatalf("applyReservedField() = %v, want %v", got, tc.want)
+			}
+			if tc.want && (tc.packet[1] != 0x3c || tc.packet[2] != 0xbd || tc.packet[3] != 0xaf) {
+				t.Fatalf("reserved bytes = %02x %02x %02x", tc.packet[1], tc.packet[2], tc.packet[3])
+			}
+		})
+	}
+}
+
+func TestApplyReservedFieldLeavesOrdinaryAndJunkPacketsUntouched(t *testing.T) {
+	packet := []byte{0x7f, 0x11, 0x22, 0x33, 0x44}
+	before := append([]byte(nil), packet...)
+	if applyReservedField(packet, 0xAABBCC) {
+		t.Fatal("junk packet was treated as WireGuard")
+	}
+	for i := range packet {
+		if packet[i] != before[i] {
+			t.Fatalf("junk packet changed at byte %d", i)
+		}
+	}
+	ordinary := make([]byte, MessageInitiationSize)
+	ordinary[0] = byte(MessageInitiationType)
+	if applyReservedField(ordinary, 0) {
+		t.Fatal("zero reserved value should be a no-op")
+	}
+}
