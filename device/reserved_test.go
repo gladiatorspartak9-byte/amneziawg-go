@@ -54,3 +54,18 @@ func TestApplyReservedFieldLeavesOrdinaryAndJunkPacketsUntouched(t *testing.T) {
 		t.Fatal("zero reserved value should be a no-op")
 	}
 }
+
+func TestParseReserved(t *testing.T) {
+	got, err := parseReserved("60, 189, 175")
+	if err != nil {
+		t.Fatalf("parseReserved() error = %v", err)
+	}
+	if got != 0xAFBD3C {
+		t.Fatalf("parseReserved() = %#06x, want %#06x", got, uint32(0xAFBD3C))
+	}
+	for _, invalid := range []string{"1,2", "1,2,3,4", "-1,2,3", "1,2,256", "1,x,3"} {
+		if _, err := parseReserved(invalid); err == nil {
+			t.Errorf("parseReserved(%q) unexpectedly succeeded", invalid)
+		}
+	}
+}
