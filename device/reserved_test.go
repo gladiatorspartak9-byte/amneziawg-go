@@ -70,6 +70,53 @@ func TestParseReserved(t *testing.T) {
 	}
 }
 
+func TestWarpReservedTagIsAppliedAfterMACAndStrippedBeforeVerification(t *testing.T) {
+	var serverPublic NoisePublicKey
+	serverPublic[0] = 0x42
+
+	var generator CookieGenerator
+	generator.Init(serverPublic)
+	var checker CookieChecker
+	checker.Init(serverPublic)
+
+	const reserved = uint32(0xAFBD3C)
+
+	// WARP expects MAC1 over the standard zero-reserved header. The routing
+	// tag is applied to the wire packet only after MAC1 has been calculated.
+	packet := make([]byte, MessageInitiationSize)
+	packet[0] = byte(MessageInitiationType)
+	generator.AddMacs(packet)
+	if !applyReservedField(packet, reserved) {
+		t.Fatal("failed to apply WARP routing tag")
+	}
+
+	// The tagged wire form must not be checked directly by stock MAC1 logic.
+	if checker.CheckMAC1(packet) {
+		t.Fatal("tagged packet unexpectedly passed MAC1 before reserved bytes were cleared")
+	}
+	if _, ok := stripReservedField(packet); !ok {
+		t.Fatal("failed to strip inbound WARP routing tag")
+	}
+	if !checker.CheckMAC1(packet) {
+		t.Fatal("WARP packet failed MAC1 after reserved bytes were cleared")
+	}
+
+	// The opposite ordering is wrong for WARP: signing the non-zero tag and
+	// then clearing it on receive changes the authenticated message.
+	wrongOrder := make([]byte, MessageInitiationSize)
+	wrongOrder[0] = byte(MessageInitiationType)
+	if !applyReservedField(wrongOrder, reserved) {
+		t.Fatal("failed to apply WARP routing tag to wrong-order fixture")
+	}
+	generator.AddMacs(wrongOrder)
+	if _, ok := stripReservedField(wrongOrder); !ok {
+		t.Fatal("failed to clear wrong-order fixture")
+	}
+	if checker.CheckMAC1(wrongOrder) {
+		t.Fatal("MAC1 unexpectedly passed after signing a non-zero reserved header")
+	}
+}
+
 func TestStripReservedField(t *testing.T) {
 	packet := make([]byte, MessageTransportSize)
 	packet[0], packet[1], packet[2], packet[3] = byte(MessageTransportType), 0x3c, 0xbd, 0xaf
