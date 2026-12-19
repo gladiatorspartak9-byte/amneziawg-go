@@ -322,7 +322,7 @@ func applyReservedField(packet []byte, reserved uint32) bool {
 		return false
 	}
 	minimum := 0
-	switch packet[0] {
+	switch uint32(packet[0]) {
 	case MessageInitiationType:
 		minimum = MessageInitiationSize
 	case MessageResponseType:
