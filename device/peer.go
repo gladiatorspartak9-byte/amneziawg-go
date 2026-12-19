@@ -306,26 +306,15 @@ func (peer *Peer) markEndpointSrcForClearing() {
 
 
 // applyReservedField writes Cloudflare's 24-bit routing tag into the three
-// reserved WireGuard header bytes. It intentionally ignores non-WireGuard
-// packets (including AmneziaWG junk packets) and malformed short frames.
+// reserved bytes of a known WireGuard frame. Callers must pass the actual
+// protocol frame (not a mixed batch containing AmneziaWG junk packets).
 func applyReservedField(packet []byte, reserved uint32) bool {
 	if len(packet) < 4 || reserved == 0 {
 		return false
 	}
-	minimum := 0
 	switch uint32(packet[0]) {
-	case MessageInitiationType:
-		minimum = MessageInitiationSize
-	case MessageResponseType:
-		minimum = MessageResponseSize
-	case MessageCookieReplyType:
-		minimum = MessageCookieReplySize
-	case MessageTransportType:
-		minimum = MessageTransportSize
+	case MessageInitiationType, MessageResponseType, MessageCookieReplyType, MessageTransportType:
 	default:
-		return false
-	}
-	if len(packet) < minimum {
 		return false
 	}
 	packet[1] = byte(reserved)
