@@ -69,3 +69,32 @@ func TestParseReserved(t *testing.T) {
 		}
 	}
 }
+
+func TestStripReservedField(t *testing.T) {
+	packet := []byte{byte(MessageTransportType), 0x3c, 0xbd, 0xaf, 0x10, 0x20}
+	reserved, ok := stripReservedField(packet)
+	if !ok {
+		t.Fatal("stripReservedField() did not recognize a WireGuard transport frame")
+	}
+	if reserved != [3]byte{0x3c, 0xbd, 0xaf} {
+		t.Fatalf("reserved = %x, want 3c bd af", reserved)
+	}
+	if packet[1] != 0 || packet[2] != 0 || packet[3] != 0 {
+		t.Fatalf("reserved header was not cleared: %x", packet[:4])
+	}
+	copy(packet[1:4], reserved[:])
+	if packet[1] != 0x3c || packet[2] != 0xbd || packet[3] != 0xaf {
+		t.Fatal("rollback did not restore original reserved bytes")
+	}
+
+	junk := []byte{0x7f, 0x11, 0x22, 0x33}
+	if _, ok := stripReservedField(junk); ok {
+		t.Fatal("stripReservedField() accepted a non-WireGuard frame")
+	}
+	if junk[1] != 0x11 || junk[2] != 0x22 || junk[3] != 0x33 {
+		t.Fatal("non-WireGuard frame was modified")
+	}
+	if _, ok := stripReservedField([]byte{1, 2, 3}); ok {
+		t.Fatal("stripReservedField() accepted a short frame")
+	}
+}
