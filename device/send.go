@@ -283,6 +283,9 @@ func (device *Device) SendHandshakeCookie(initiatingElem *QueueHandshakeElement)
 	if cip != nil {
 		cip.XORKeyStream(packet, packet)
 	}
+	// Cookie replies are WireGuard handshake packets too. Preserve the exact
+	// routing tag from the challenged initiation rather than guessing a peer.
+	applyReservedField(packet, initiatingElem.reserved)
 
 	trailer := buf[padding+MessageCookieReplySize:]
 	rand.Read(trailer)
