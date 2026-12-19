@@ -139,15 +139,6 @@ func (peer *Peer) SendBuffers(buffers [][]byte) error {
 	}
 	peer.endpoint.Unlock()
 
-	// Cloudflare's WARP routing tag is deliberately applied here, after the
-	// handshake MACs and transport authentication tags have been generated.
-	// WARP profiles use the stock WireGuard header (S1=0, no header cipher).
-	if reserved := peer.reserved.Load(); reserved != 0 {
-		for _, packet := range buffers {
-			applyReservedField(packet, reserved)
-		}
-	}
-
 	err := peer.device.net.bind.Send(buffers, endpoint)
 	if err == nil {
 		var totalLen uint64
