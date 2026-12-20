@@ -4,6 +4,26 @@ package device
 
 import "testing"
 
+func TestHasReservedPeer(t *testing.T) {
+	device := &Device{}
+	device.peers.keyMap = make(map[NoisePublicKey]*Peer)
+	if device.hasReservedPeer() {
+		t.Fatal("device without peers reported a WARP routing tag")
+	}
+
+	var key NoisePublicKey
+	peer := &Peer{}
+	device.peers.keyMap[key] = peer
+	if device.hasReservedPeer() {
+		t.Fatal("ordinary peer unexpectedly enabled WARP header fallback")
+	}
+
+	peer.reserved.Store(0x00AFBD3C)
+	if !device.hasReservedPeer() {
+		t.Fatal("configured WARP peer did not enable reserved-header fallback")
+	}
+}
+
 func TestApplyReservedField(t *testing.T) {
 	reserved := uint32(0xAFBD3C)
 	cases := []struct {
