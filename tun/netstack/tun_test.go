@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gvisor.dev/gvisor/pkg/buffer"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
 func TestCloseUnblocksRead(t *testing.T) {
@@ -56,21 +57,31 @@ func TestCloseDrainsQueuedPacketsAndRejectsNewOnes(t *testing.T) {
 		t.Fatalf("CreateNetTUN: %v", err)
 	}
 
-	if !dev.(*netTun).enqueuePacket(buffer.NewView(1)) {
+	netDev := dev.(*netTun)
+	newView := func() *buffer.View {
+		packet := stack.NewPacketBuffer(stack.PacketBufferOptions{
+			Payload: buffer.MakeWithData([]byte{1}),
+		})
+		view := packet.ToView()
+		packet.DecRef()
+		return view
+	}
+
+	if !netDev.enqueuePacket(newView()) {
 		t.Fatal("enqueuePacket rejected a packet before Close")
 	}
-	if got := len(dev.(*netTun).incomingPacket); got != 1 {
+	if got := len(netDev.incomingPacket); got != 1 {
 		t.Fatalf("queued packets before Close = %d, want 1", got)
 	}
 
 	if err := dev.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if got := len(dev.(*netTun).incomingPacket); got != 0 {
+	if got := len(netDev.incomingPacket); got != 0 {
 		t.Fatalf("queued packets after Close = %d, want 0", got)
 	}
 
-	if dev.(*netTun).enqueuePacket(buffer.NewView(1)) {
+	if netDev.enqueuePacket(newView()) {
 		t.Fatal("enqueuePacket accepted a packet after Close")
 	}
 	if got := len(dev.(*netTun).incomingPacket); got != 0 {
