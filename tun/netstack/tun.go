@@ -51,6 +51,7 @@ type netTun struct {
 	events         chan tun.Event
 	notifyHandle   *channel.NotificationHandle
 	incomingPacket chan *buffer.View
+	queueMu        sync.Mutex
 	done           chan struct{}
 	closeOnce      sync.Once
 	mtu            int
@@ -150,6 +151,13 @@ func (tun *netTun) Events() <-chan tun.Event {
 }
 
 func (tun *netTun) Read(buf [][]byte, sizes []int, offset int) (int, error) {
+	// Prefer shutdown over queued packets when both cases are ready.
+	select {
+	case <-tun.done:
+		return 0, os.ErrClosed
+	default:
+	}
+
 	var view *buffer.View
 	select {
 	case <-tun.done:
@@ -157,6 +165,14 @@ func (tun *netTun) Read(buf [][]byte, sizes []int, offset int) (int, error) {
 	case view = <-tun.incomingPacket:
 	}
 	defer view.Release()
+
+	// Close may race with the receive above. Do not hand a stale packet to
+	// the WireGuard device once shutdown has started.
+	select {
+	case <-tun.done:
+		return 0, os.ErrClosed
+	default:
+	}
 
 	n, err := view.Read(buf[0][offset:])
 	if err != nil {
@@ -188,6 +204,38 @@ func (tun *netTun) Write(buf [][]byte, offset int) (int, error) {
 	return len(buf), nil
 }
 
+// enqueuePacket transfers ownership of view to incomingPacket on success.
+// It always releases view when shutdown or backpressure prevents enqueueing.
+func (tun *netTun) enqueuePacket(view *buffer.View) bool {
+	timer := time.NewTimer(netTunQueueMaxWait)
+	defer timer.Stop()
+
+	// Serialize the final send with Close's queue drain. If Close starts
+	// while this select is waiting, either this send completes first and
+	// Close drains it, or shutdown wins and this method releases the view.
+	tun.queueMu.Lock()
+	select {
+	case <-tun.done:
+		tun.queueMu.Unlock()
+		view.Release()
+		return false
+	default:
+	}
+	select {
+	case tun.incomingPacket <- view:
+		tun.queueMu.Unlock()
+		return true
+	case <-timer.C:
+		tun.queueMu.Unlock()
+		view.Release()
+		return false
+	case <-tun.done:
+		tun.queueMu.Unlock()
+		view.Release()
+		return false
+	}
+}
+
 func (tun *netTun) WriteNotify() {
 	pkt := tun.ep.Read()
 	if pkt == nil {
@@ -197,24 +245,9 @@ func (tun *netTun) WriteNotify() {
 	view := pkt.ToView()
 	pkt.DecRef()
 
-	// Never park a gVisor packet-dispatch goroutine indefinitely: it may be
-	// part of the receive path that must make progress during reconfiguration.
-	// The bounded handoff mirrors the channel.Endpoint's own bounded queue.
-	select {
-	case tun.incomingPacket <- view:
-		return
-	default:
-	}
-
-	timer := time.NewTimer(netTunQueueMaxWait)
-	defer timer.Stop()
-	select {
-	case tun.incomingPacket <- view:
-	case <-timer.C:
-		view.Release()
-	case <-tun.done:
-		view.Release()
-	}
+	// Never park a gVisor packet-dispatch goroutine indefinitely. Queue
+	// ownership and shutdown are coordinated by enqueuePacket.
+	tun.enqueuePacket(view)
 }
 
 func (tun *netTun) Close() error {
@@ -225,6 +258,21 @@ func (tun *netTun) Close() error {
 		tun.stack.Close()
 		tun.ep.RemoveNotify(tun.notifyHandle)
 		tun.ep.Close()
+
+		// All producers observe done before this lock is acquired. A producer
+		// already inside enqueuePacket either finishes its send first or
+		// releases its view; drain anything it successfully queued.
+		tun.queueMu.Lock()
+		for {
+			select {
+			case view := <-tun.incomingPacket:
+				view.Release()
+			default:
+				tun.queueMu.Unlock()
+				goto queueDrained
+			}
+		}
+	queueDrained:
 
 		if tun.events != nil {
 			close(tun.events)
