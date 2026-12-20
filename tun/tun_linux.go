@@ -118,6 +118,7 @@ func createNetlinkSocket() (int, error) {
 	}
 	err = unix.Bind(sock, saddr)
 	if err != nil {
+		_ = unix.Close(sock)
 		return -1, err
 	}
 	return sock, nil
@@ -556,6 +557,12 @@ func CreateTUN(name string, mtu int) (Device, error) {
 		}
 		return nil, err
 	}
+	nfdOwned := true
+	defer func() {
+		if nfdOwned {
+			_ = unix.Close(nfd)
+		}
+	}()
 
 	ifr, err := unix.NewIfreq(name)
 	if err != nil {
@@ -571,20 +578,27 @@ func CreateTUN(name string, mtu int) (Device, error) {
 
 	err = unix.SetNonblock(nfd, true)
 	if err != nil {
-		unix.Close(nfd)
 		return nil, err
 	}
 
 	// Note that the above -- open,ioctl,nonblock -- must happen prior to handing it to netpoll as below this line.
-
 	fd := os.NewFile(uintptr(nfd), cloneDevicePath)
+	if fd == nil {
+		return nil, errors.New("os.NewFile returned nil for TUN fd")
+	}
+	nfdOwned = false
 	return CreateTUNFromFile(fd, mtu)
 }
 
 // CreateTUNFromFile creates a Device from an os.File with the provided MTU.
 func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
+	if file == nil {
+		return nil, errors.New("nil TUN file")
+	}
 	tun := &NativeTun{
 		tunFile:                 file,
+		index:                   -1,
+		netlinkSock:             -1,
 		events:                  make(chan Event, 5),
 		errors:                  make(chan error, 5),
 		statusListenersShutdown: make(chan struct{}),
@@ -592,6 +606,16 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 		udpGROTable:             newUDPGROTable(),
 		toWrite:                 make([]int, 0, conn.IdealBatchSize),
 	}
+	fileOwned := true
+	netlinkSockOwned := false
+	defer func() {
+		if netlinkSockOwned && tun.netlinkSock >= 0 {
+			_ = unix.Close(tun.netlinkSock)
+		}
+		if fileOwned {
+			_ = file.Close()
+		}
+	}()
 
 	name, err := tun.Name()
 	if err != nil {
@@ -613,22 +637,27 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 	if err != nil {
 		return nil, err
 	}
+	netlinkSockOwned = true
 	tun.netlinkCancel, err = rwcancel.NewRWCancel(tun.netlinkSock)
 	if err != nil {
-		unix.Close(tun.netlinkSock)
 		return nil, err
 	}
 
 	tun.hackListenerClosed.Lock()
 	go tun.routineNetlinkListener()
 	go tun.routineHackListener() // cross namespace
+	// The listener goroutine now owns netlinkSock and closes it on exit.
+	netlinkSockOwned = false
 
 	err = tun.setMTU(mtu)
 	if err != nil {
-		unix.Close(tun.netlinkSock)
+		// Close the cancellation channel and TUN file so both listeners exit.
+		fileOwned = false
+		_ = tun.Close()
 		return nil, err
 	}
 
+	fileOwned = false
 	return tun, nil
 }
 
