@@ -41,7 +41,7 @@ import (
 )
 
 const (
-	netTunQueueDepth = 1024
+	netTunQueueDepth    = 1024
 	netTunQueueMaxWait = 5 * time.Millisecond
 )
 
@@ -263,16 +263,10 @@ func (tun *netTun) Close() error {
 		// already inside enqueuePacket either finishes its send first or
 		// releases its view; drain anything it successfully queued.
 		tun.queueMu.Lock()
-		for {
-			select {
-			case view := <-tun.incomingPacket:
-				view.Release()
-			default:
-				tun.queueMu.Unlock()
-				goto queueDrained
-			}
+		for len(tun.incomingPacket) > 0 {
+			(<-tun.incomingPacket).Release()
 		}
-	queueDrained:
+		tun.queueMu.Unlock()
 
 		if tun.events != nil {
 			close(tun.events)
