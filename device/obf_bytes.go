@@ -3,6 +3,7 @@ package device
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"errors"
 	"strings"
 )
@@ -16,6 +17,9 @@ func newBytesObf(val string) (obf, error) {
 
 	if len(val)%2 != 0 {
 		return nil, errors.New("odd amount of symbols")
+	}
+	if len(val)/2 > maxObfChainLength {
+		return nil, fmt.Errorf("byte obfuscation exceeds maximum length %d", maxObfChainLength)
 	}
 
 	bytes, err := hex.DecodeString(val)
