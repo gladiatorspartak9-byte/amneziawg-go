@@ -13,6 +13,74 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
+
+func TestCreateNetTUNRejectsInvalidMTU(t *testing.T) {
+	for _, mtu := range []int{0, -1, 65536} {
+		if _, _, err := CreateNetTUN(nil, nil, mtu); err == nil {
+			t.Errorf("CreateNetTUN accepted invalid MTU %d", mtu)
+		}
+	}
+	if _, _, err := CreateNetTUN([]netip.Addr{netip.MustParseAddr("2001:db8::1")}, nil, 1279); err == nil {
+		t.Fatal("CreateNetTUN accepted an IPv6 MTU below 1280")
+	}
+}
+
+func TestWriteAfterCloseReturnsClosed(t *testing.T) {
+	dev, _, err := CreateNetTUN(
+		[]netip.Addr{netip.MustParseAddr("10.0.0.1")},
+		nil,
+		1420,
+	)
+	if err != nil {
+		t.Fatalf("CreateNetTUN: %v", err)
+	}
+	if err := dev.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	packet := make([]byte, 20)
+	packet[0] = 0x45
+	if _, err := dev.Write([][]byte{packet}, 0); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("Write after Close error = %v, want %v", err, os.ErrClosed)
+	}
+}
+
+func TestConcurrentWriteAndClose(t *testing.T) {
+	dev, _, err := CreateNetTUN(
+		[]netip.Addr{netip.MustParseAddr("10.0.0.1")},
+		nil,
+		1420,
+	)
+	if err != nil {
+		t.Fatalf("CreateNetTUN: %v", err)
+	}
+
+	started := make(chan struct{})
+	finished := make(chan error, 1)
+	go func() {
+		packet := make([]byte, 20)
+		packet[0] = 0x45
+		close(started)
+		for {
+			if _, err := dev.Write([][]byte{packet}, 0); err != nil {
+				finished <- err
+				return
+			}
+		}
+	}()
+	<-started
+	if err := dev.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case err := <-finished:
+		if !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("concurrent Write error = %v, want %v", err, os.ErrClosed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("concurrent Write did not stop after Close")
+	}
+}
+
 func TestCloseUnblocksRead(t *testing.T) {
 	dev, _, err := CreateNetTUN(
 		[]netip.Addr{netip.MustParseAddr("10.0.0.1")},
