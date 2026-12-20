@@ -2,7 +2,6 @@ package device
 
 import (
 	"crypto/rand"
-	"unicode"
 )
 
 const digits10 = "0123456789"
@@ -30,8 +29,11 @@ func (o *randDigitObf) Obfuscate(dst, src []byte) {
 }
 
 func (o *randDigitObf) Deobfuscate(dst, src []byte) bool {
+	if len(src) < o.length {
+		return false
+	}
 	for _, b := range src[:o.length] {
-		if !unicode.IsDigit(rune(b)) {
+		if b < '0' || b > '9' {
 			return false
 		}
 	}
