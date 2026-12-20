@@ -41,7 +41,7 @@ import (
 )
 
 const (
-	netTunQueueDepth    = 1024
+	netTunQueueDepth   = 1024
 	netTunQueueMaxWait = 5 * time.Millisecond
 )
 

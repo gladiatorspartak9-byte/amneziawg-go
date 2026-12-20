@@ -304,7 +304,6 @@ func (peer *Peer) markEndpointSrcForClearing() {
 	peer.endpoint.clearSrcOnTx = true
 }
 
-
 func (device *Device) hasReservedPeer() bool {
 	device.peers.RLock()
 	defer device.peers.RUnlock()
@@ -333,7 +332,6 @@ func applyReservedField(packet []byte, reserved uint32) bool {
 	packet[3] = byte(reserved >> 16)
 	return true
 }
-
 
 // stripReservedField removes the Cloudflare routing tag from a stock
 // WireGuard header and returns the original bytes for rollback if detection

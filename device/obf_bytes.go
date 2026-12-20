@@ -3,8 +3,8 @@ package device
 import (
 	"bytes"
 	"encoding/hex"
-	"fmt"
 	"errors"
+	"fmt"
 	"strings"
 )
 

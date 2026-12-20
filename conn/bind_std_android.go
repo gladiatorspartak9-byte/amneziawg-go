@@ -55,4 +55,3 @@ func (s *StdNetBind) PeekLookAtSocketFd6() (int, error) {
 	defer s.mu.Unlock()
 	return peekSocketFD(s.ipv6)
 }
-

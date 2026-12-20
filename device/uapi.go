@@ -938,7 +938,6 @@ func (d *ipcSetDevice) mergeWithDevice(device *Device) error {
 	return nil
 }
 
-
 // parseReserved validates and packs Cloudflare's three decimal reserved bytes.
 func parseReserved(value string) (uint32, error) {
 	parts := strings.Split(value, ",")

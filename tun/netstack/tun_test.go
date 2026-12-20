@@ -13,7 +13,6 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
-
 func TestCreateNetTUNRejectsInvalidMTU(t *testing.T) {
 	for _, mtu := range []int{0, -1, 65536} {
 		if _, _, err := CreateNetTUN(nil, nil, mtu); err == nil {

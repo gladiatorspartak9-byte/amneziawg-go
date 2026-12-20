@@ -27,9 +27,9 @@ func TestHasReservedPeer(t *testing.T) {
 func TestApplyReservedField(t *testing.T) {
 	reserved := uint32(0xAFBD3C)
 	cases := []struct {
-		name string
+		name   string
 		packet []byte
-		want bool
+		want   bool
 	}{
 		{"initiation", make([]byte, MessageInitiationSize), true},
 		{"response", make([]byte, MessageResponseSize), true},
@@ -173,9 +173,9 @@ func TestStripReservedField(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name string
+		name     string
 		typeByte byte
-		size int
+		size     int
 	}{
 		{"initiation", byte(MessageInitiationType), MessageInitiationSize},
 		{"response", byte(MessageResponseType), MessageResponseSize},
