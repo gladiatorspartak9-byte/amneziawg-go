@@ -61,7 +61,9 @@ func (l *UAPIListener) Close() error {
 		// either goroutine. The inotify fd itself is closed only after its
 		// reader has exited, avoiding a close/reuse race on the raw fd.
 		if l.inotifyRWCancel != nil {
-			l.closeErr = errors.Join(l.closeErr, l.inotifyRWCancel.Cancel())
+			// The watcher may already have exited and closed its cancellation
+			// pipe after observing socket deletion; cancellation is best-effort.
+			_ = l.inotifyRWCancel.Cancel()
 		}
 		if l.listener != nil {
 			l.closeErr = errors.Join(l.closeErr, l.listener.Close())
