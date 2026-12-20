@@ -84,7 +84,7 @@ func TestCloseDrainsQueuedPacketsAndRejectsNewOnes(t *testing.T) {
 	if netDev.enqueuePacket(newView()) {
 		t.Fatal("enqueuePacket accepted a packet after Close")
 	}
-	if got := len(dev.(*netTun).incomingPacket); got != 0 {
+	if got := len(netDev.incomingPacket); got != 0 {
 		t.Fatalf("queued packets after post-close enqueue = %d, want 0", got)
 	}
 }
