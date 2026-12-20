@@ -86,8 +86,6 @@ func (d *StreamDialer) Close() error {
 	d.closeOnce.Do(func() {
 		if d.device != nil {
 			d.device.Close()
-		} else if d.tnet != nil {
-			_ = d.tnet.Close()
 		}
 	})
 	return nil
