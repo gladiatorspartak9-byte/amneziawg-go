@@ -6,8 +6,10 @@
 package ipc
 
 import (
+	"errors"
 	"net"
 	"os"
+	"sync"
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/rwcancel"
 	"golang.org/x/sys/unix"
@@ -17,33 +19,77 @@ type UAPIListener struct {
 	listener        net.Listener // unix socket listener
 	connNew         chan net.Conn
 	connErr         chan error
+	done            chan struct{}
 	inotifyFd       int
 	inotifyRWCancel *rwcancel.RWCancel
+
+	goroutines sync.WaitGroup
+	closeOnce  sync.Once
+	closeErr   error
+}
+
+func (l *UAPIListener) sendError(err error) {
+	select {
+	case l.connErr <- err:
+	case <-l.done:
+	}
 }
 
 func (l *UAPIListener) Accept() (net.Conn, error) {
-	for {
-		select {
-		case conn := <-l.connNew:
-			return conn, nil
+	// Prefer shutdown over a connection or error queued just before Close.
+	select {
+	case <-l.done:
+		return nil, net.ErrClosed
+	default:
+	}
 
-		case err := <-l.connErr:
-			return nil, err
-		}
+	select {
+	case <-l.done:
+		return nil, net.ErrClosed
+	case conn := <-l.connNew:
+		return conn, nil
+	case err := <-l.connErr:
+		return nil, err
 	}
 }
 
 func (l *UAPIListener) Close() error {
-	err1 := unix.Close(l.inotifyFd)
-	err2 := l.inotifyRWCancel.Cancel()
-	err3 := l.listener.Close()
-	if err1 != nil {
-		return err1
-	}
-	if err2 != nil {
-		return err2
-	}
-	return err3
+	l.closeOnce.Do(func() {
+		close(l.done)
+
+		// Wake the inotify reader and the socket acceptor before waiting for
+		// either goroutine. The inotify fd itself is closed only after its
+		// reader has exited, avoiding a close/reuse race on the raw fd.
+		if l.inotifyRWCancel != nil {
+			// The watcher may already have exited and closed its cancellation
+			// pipe after observing socket deletion; cancellation is best-effort.
+			_ = l.inotifyRWCancel.Cancel()
+		}
+		if l.listener != nil {
+			l.closeErr = errors.Join(l.closeErr, l.listener.Close())
+		}
+
+		l.goroutines.Wait()
+
+		if l.inotifyFd >= 0 {
+			l.closeErr = errors.Join(l.closeErr, unix.Close(l.inotifyFd))
+			l.inotifyFd = -1
+		}
+
+		// An accepted connection may have been queued while no caller was
+		// waiting in Accept. Close it rather than leaking it after shutdown.
+		for {
+			select {
+			case conn := <-l.connNew:
+				if conn != nil {
+					l.closeErr = errors.Join(l.closeErr, conn.Close())
+				}
+			default:
+				return
+			}
+		}
+	})
+	return l.closeErr
 }
 
 func (l *UAPIListener) Addr() net.Addr {
@@ -51,8 +97,8 @@ func (l *UAPIListener) Addr() net.Addr {
 }
 
 func UAPIListen(name string, file *os.File) (net.Listener, error) {
-	// wrap file in listener
-
+	// net.FileListener duplicates file's descriptor. Keep the duplicate's
+	// lifetime explicit on every subsequent initialization failure.
 	listener, err := net.FileListener(file)
 	if err != nil {
 		return nil, err
@@ -62,66 +108,77 @@ func UAPIListen(name string, file *os.File) (net.Listener, error) {
 		unixListener.SetUnlinkOnClose(true)
 	}
 
-	uapi := &UAPIListener{
-		listener: listener,
-		connNew:  make(chan net.Conn, 1),
-		connErr:  make(chan error, 1),
-	}
-
-	// watch for deletion of socket
-
-	socketPath := sockPath(name)
-
-	uapi.inotifyFd, err = unix.InotifyInit()
+	inotifyFd, err := unix.InotifyInit()
 	if err != nil {
+		_ = listener.Close()
 		return nil, err
 	}
 
+	socketPath := sockPath(name)
 	_, err = unix.InotifyAddWatch(
-		uapi.inotifyFd,
+		inotifyFd,
 		socketPath,
 		unix.IN_ATTRIB|
 			unix.IN_DELETE|
 			unix.IN_DELETE_SELF,
 	)
-
 	if err != nil {
+		_ = unix.Close(inotifyFd)
+		_ = listener.Close()
 		return nil, err
 	}
 
-	uapi.inotifyRWCancel, err = rwcancel.NewRWCancel(uapi.inotifyFd)
+	inotifyRWCancel, err := rwcancel.NewRWCancel(inotifyFd)
 	if err != nil {
-		unix.Close(uapi.inotifyFd)
+		_ = unix.Close(inotifyFd)
+		_ = listener.Close()
 		return nil, err
 	}
 
+	uapi := &UAPIListener{
+		listener:        listener,
+		connNew:         make(chan net.Conn, 1),
+		connErr:         make(chan error, 1),
+		done:            make(chan struct{}),
+		inotifyFd:       inotifyFd,
+		inotifyRWCancel: inotifyRWCancel,
+	}
+
+	uapi.goroutines.Add(2)
 	go func(l *UAPIListener) {
+		defer l.goroutines.Done()
+		defer l.inotifyRWCancel.Close()
+
 		var buf [0]byte
 		for {
-			defer uapi.inotifyRWCancel.Close()
-			// start with lstat to avoid race condition
+			// Start with lstat to avoid a race condition.
 			if _, err := os.Lstat(socketPath); os.IsNotExist(err) {
-				l.connErr <- err
+				l.sendError(err)
 				return
 			}
-			_, err := uapi.inotifyRWCancel.Read(buf[:])
+			_, err := l.inotifyRWCancel.Read(buf[:])
 			if err != nil {
-				l.connErr <- err
+				l.sendError(err)
 				return
 			}
 		}
 	}(uapi)
 
-	// watch for new connections
-
 	go func(l *UAPIListener) {
+		defer l.goroutines.Done()
 		for {
 			conn, err := l.listener.Accept()
 			if err != nil {
-				l.connErr <- err
-				break
+				l.sendError(err)
+				return
 			}
-			l.connNew <- conn
+
+			select {
+			case <-l.done:
+				_ = conn.Close()
+				return
+			case l.connNew <- conn:
+			}
 		}
 	}(uapi)
 

@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -39,12 +40,20 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
+const (
+	netTunQueueDepth    = 1024
+	netTunQueueMaxWait = 5 * time.Millisecond
+)
+
 type netTun struct {
 	ep             *channel.Endpoint
 	stack          *stack.Stack
 	events         chan tun.Event
 	notifyHandle   *channel.NotificationHandle
 	incomingPacket chan *buffer.View
+	queueMu        sync.Mutex
+	done           chan struct{}
+	closeOnce      sync.Once
 	mtu            int
 	dnsServers     []netip.Addr
 	hasV4, hasV6   bool
@@ -62,10 +71,29 @@ func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device,
 		ep:             channel.New(1024, uint32(mtu), ""),
 		stack:          stack.New(opts),
 		events:         make(chan tun.Event, 10),
-		incomingPacket: make(chan *buffer.View),
+		incomingPacket: make(chan *buffer.View, netTunQueueDepth),
+		done:           make(chan struct{}),
 		dnsServers:     dnsServers,
 		mtu:            mtu,
 	}
+	nicCreated := false
+	ready := false
+	defer func() {
+		if ready {
+			return
+		}
+		close(dev.done)
+		if nicCreated {
+			dev.stack.RemoveNIC(1)
+		}
+		dev.stack.Close()
+		if dev.notifyHandle != nil {
+			dev.ep.RemoveNotify(dev.notifyHandle)
+		}
+		dev.ep.Close()
+		close(dev.events)
+	}()
+
 	sackEnabledOpt := tcpip.TCPSACKEnabled(true) // TCP SACK is disabled by default
 	tcpipErr := dev.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &sackEnabledOpt)
 	if tcpipErr != nil {
@@ -76,6 +104,7 @@ func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device,
 	if tcpipErr != nil {
 		return nil, nil, fmt.Errorf("CreateNIC: %v", tcpipErr)
 	}
+	nicCreated = true
 	for _, ip := range localAddresses {
 		var protoNumber tcpip.NetworkProtocolNumber
 		if ip.Is4() {
@@ -105,6 +134,7 @@ func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device,
 	}
 
 	dev.events <- tun.EventUp
+	ready = true
 	return dev, (*Net)(dev), nil
 }
 
@@ -121,9 +151,27 @@ func (tun *netTun) Events() <-chan tun.Event {
 }
 
 func (tun *netTun) Read(buf [][]byte, sizes []int, offset int) (int, error) {
-	view, ok := <-tun.incomingPacket
-	if !ok {
+	// Prefer shutdown over queued packets when both cases are ready.
+	select {
+	case <-tun.done:
 		return 0, os.ErrClosed
+	default:
+	}
+
+	var view *buffer.View
+	select {
+	case <-tun.done:
+		return 0, os.ErrClosed
+	case view = <-tun.incomingPacket:
+	}
+	defer view.Release()
+
+	// Close may race with the receive above. Do not hand a stale packet to
+	// the WireGuard device once shutdown has started.
+	select {
+	case <-tun.done:
+		return 0, os.ErrClosed
+	default:
 	}
 
 	n, err := view.Read(buf[0][offset:])
@@ -148,10 +196,44 @@ func (tun *netTun) Write(buf [][]byte, offset int) (int, error) {
 		case 6:
 			tun.ep.InjectInbound(header.IPv6ProtocolNumber, pkb)
 		default:
+			pkb.DecRef()
 			return 0, syscall.EAFNOSUPPORT
 		}
+		pkb.DecRef()
 	}
 	return len(buf), nil
+}
+
+// enqueuePacket transfers ownership of view to incomingPacket on success.
+// It always releases view when shutdown or backpressure prevents enqueueing.
+func (tun *netTun) enqueuePacket(view *buffer.View) bool {
+	timer := time.NewTimer(netTunQueueMaxWait)
+	defer timer.Stop()
+
+	// Serialize the final send with Close's queue drain. If Close starts
+	// while this select is waiting, either this send completes first and
+	// Close drains it, or shutdown wins and this method releases the view.
+	tun.queueMu.Lock()
+	select {
+	case <-tun.done:
+		tun.queueMu.Unlock()
+		view.Release()
+		return false
+	default:
+	}
+	select {
+	case tun.incomingPacket <- view:
+		tun.queueMu.Unlock()
+		return true
+	case <-timer.C:
+		tun.queueMu.Unlock()
+		view.Release()
+		return false
+	case <-tun.done:
+		tun.queueMu.Unlock()
+		view.Release()
+		return false
+	}
 }
 
 func (tun *netTun) WriteNotify() {
@@ -163,23 +245,33 @@ func (tun *netTun) WriteNotify() {
 	view := pkt.ToView()
 	pkt.DecRef()
 
-	tun.incomingPacket <- view
+	// Never park a gVisor packet-dispatch goroutine indefinitely. Queue
+	// ownership and shutdown are coordinated by enqueuePacket.
+	tun.enqueuePacket(view)
 }
 
 func (tun *netTun) Close() error {
-	tun.stack.RemoveNIC(1)
-	tun.stack.Close()
-	tun.ep.RemoveNotify(tun.notifyHandle)
-	tun.ep.Close()
+	tun.closeOnce.Do(func() {
+		// Unblock Read and any in-flight WriteNotify before tearing down gVisor.
+		close(tun.done)
+		tun.stack.RemoveNIC(1)
+		tun.stack.Close()
+		tun.ep.RemoveNotify(tun.notifyHandle)
+		tun.ep.Close()
 
-	if tun.events != nil {
-		close(tun.events)
-	}
+		// All producers observe done before this lock is acquired. A producer
+		// already inside enqueuePacket either finishes its send first or
+		// releases its view; drain anything it successfully queued.
+		tun.queueMu.Lock()
+		for len(tun.incomingPacket) > 0 {
+			(<-tun.incomingPacket).Release()
+		}
+		tun.queueMu.Unlock()
 
-	if tun.incomingPacket != nil {
-		close(tun.incomingPacket)
-	}
-
+		if tun.events != nil {
+			close(tun.events)
+		}
+	})
 	return nil
 }
 
