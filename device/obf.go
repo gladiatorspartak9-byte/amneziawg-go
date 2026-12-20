@@ -7,13 +7,18 @@ import (
 	"strings"
 )
 
+const maxObfChainLength = 16 * 1024
+
 func parseObfLen(val string) (int, error) {
-	length, err := strconv.Atoi(val)
+	length, err := strconv.Atoi(strings.TrimSpace(val))
 	if err != nil {
 		return 0, err
 	}
 	if length < 0 {
 		return 0, fmt.Errorf("length must not be negative, got %d", length)
+	}
+	if length > maxObfChainLength {
+		return 0, fmt.Errorf("length %d exceeds the maximum obfuscation length %d", length, maxObfChainLength)
 	}
 	return length, nil
 }
@@ -69,6 +74,11 @@ func newObfChain(spec string) (*obfChain, error) {
 			remaining = remaining[end+1:]
 			continue
 		}
+		if len(parts) > 2 {
+			errs = append(errs, fmt.Errorf("tag <%s> has too many arguments", tag))
+			remaining = remaining[end+1:]
+			continue
+		}
 
 		key := parts[0]
 		builder, ok := obfBuilders[key]
@@ -101,13 +111,23 @@ func newObfChain(spec string) (*obfChain, error) {
 		return nil, nil
 	}
 
-	return &obfChain{
+	chain := &obfChain{
 		Spec: spec,
 		obfs: obfs,
-	}, nil
+	}
+	if length := chain.ObfuscatedLen(MessageInitiationSize); length > maxObfChainLength {
+		return nil, fmt.Errorf("obfuscation chain length %d exceeds maximum %d", length, maxObfChainLength)
+	}
+	return chain, nil
 }
 
 func (c *obfChain) Obfuscate(dst, src []byte) {
+	if c == nil {
+		return
+	}
+	if length := c.ObfuscatedLen(len(src)); length < 0 || len(dst) < length {
+		return
+	}
 	written := 0
 	for _, o := range c.obfs {
 		obfLen := o.ObfuscatedLen(len(src))
@@ -117,23 +137,34 @@ func (c *obfChain) Obfuscate(dst, src []byte) {
 }
 
 func (c *obfChain) Deobfuscate(dst, src []byte) bool {
-	dynamicLen := len(src) - c.ObfuscatedLen(0)
+	if c == nil {
+		return len(src) == 0
+	}
+	fixedLen := c.ObfuscatedLen(0)
+	if fixedLen < 0 || len(src) < fixedLen {
+		return false
+	}
+	dynamicLen := len(src) - fixedLen
+	expectedDstLen := c.DeobfuscatedLen(len(src))
+	if expectedDstLen < 0 || len(dst) < expectedDstLen {
+		return false
+	}
 
 	written, read := 0, 0
-
 	for _, o := range c.obfs {
 		deobfLen := o.DeobfuscatedLen(dynamicLen)
 		obfLen := o.ObfuscatedLen(deobfLen)
-
+		if deobfLen < 0 || obfLen < 0 ||
+			written > len(dst)-deobfLen || read > len(src)-obfLen {
+			return false
+		}
 		if !o.Deobfuscate(dst[written:written+deobfLen], src[read:read+obfLen]) {
 			return false
 		}
-
 		written += deobfLen
 		read += obfLen
 	}
-
-	return true
+	return read == len(src) && written == expectedDstLen
 }
 
 func (c *obfChain) ObfuscatedLen(n int) int {
@@ -145,6 +176,9 @@ func (c *obfChain) ObfuscatedLen(n int) int {
 }
 
 func (c *obfChain) DeobfuscatedLen(n int) int {
+	if c == nil || n < c.ObfuscatedLen(0) {
+		return 0
+	}
 	dynamicLen := n - c.ObfuscatedLen(0)
 
 	total := 0
