@@ -1,0 +1,41 @@
+name: Format Go sources
+
+on:
+  push:
+    branches:
+      - feature/warp-client-id-reserved
+
+permissions:
+  contents: write
+
+jobs:
+  gofmt:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.25.12"
+      - name: Format tracked Go files
+        run: |
+          files="$(gofmt -l $(git ls-files '*.go'))"
+          if [ -z "$files" ]; then
+            echo "All Go files are already formatted."
+            exit 0
+          fi
+          echo "Formatting these files:"
+          printf '%s\n' "$files"
+          printf '%s\n' "$files" | xargs -r gofmt -w
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u
+          if git diff --cached --quiet; then
+            echo "No formatting changes."
+            exit 0
+          fi
+          git commit -m "[skip ci] Format Go sources"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
