@@ -2,7 +2,6 @@ package device
 
 import (
 	"crypto/rand"
-	"unicode"
 )
 
 const chars52 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -30,8 +29,11 @@ func (o *randCharObf) Obfuscate(dst, src []byte) {
 }
 
 func (o *randCharObf) Deobfuscate(dst, src []byte) bool {
+	if len(src) < o.length {
+		return false
+	}
 	for _, b := range src[:o.length] {
-		if !unicode.IsLetter(rune(b)) {
+		if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) {
 			return false
 		}
 	}
