@@ -75,6 +75,24 @@ func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device,
 		dnsServers:     dnsServers,
 		mtu:            mtu,
 	}
+	nicCreated := false
+	ready := false
+	defer func() {
+		if ready {
+			return
+		}
+		close(dev.done)
+		if nicCreated {
+			dev.stack.RemoveNIC(1)
+		}
+		dev.stack.Close()
+		if dev.notifyHandle != nil {
+			dev.ep.RemoveNotify(dev.notifyHandle)
+		}
+		dev.ep.Close()
+		close(dev.events)
+	}()
+
 	sackEnabledOpt := tcpip.TCPSACKEnabled(true) // TCP SACK is disabled by default
 	tcpipErr := dev.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &sackEnabledOpt)
 	if tcpipErr != nil {
@@ -85,6 +103,7 @@ func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device,
 	if tcpipErr != nil {
 		return nil, nil, fmt.Errorf("CreateNIC: %v", tcpipErr)
 	}
+	nicCreated = true
 	for _, ip := range localAddresses {
 		var protoNumber tcpip.NetworkProtocolNumber
 		if ip.Is4() {
@@ -114,6 +133,7 @@ func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device,
 	}
 
 	dev.events <- tun.EventUp
+	ready = true
 	return dev, (*Net)(dev), nil
 }
 
