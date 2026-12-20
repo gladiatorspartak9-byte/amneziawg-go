@@ -73,7 +73,10 @@ func mapYamlToConfig(y smart.YAMLNode) (*DeviceConfig, error) {
 func genIpcString(cfg *DeviceConfig) (string, error) {
 	privateKeyBytes, err := base64.StdEncoding.DecodeString(cfg.PrivateKey)
 	if err != nil {
-		return "", fmt.Errorf("failed to decode private key: %v", err)
+		return "", fmt.Errorf("failed to decode private key: %w", err)
+	}
+	if len(privateKeyBytes) != 32 {
+		return "", fmt.Errorf("invalid private key length: got %d bytes, want 32", len(privateKeyBytes))
 	}
 
 	var b strings.Builder
@@ -185,7 +188,16 @@ func genIpcString(cfg *DeviceConfig) (string, error) {
 	for _, peer := range cfg.Peers {
 		publicKeyBytes, err := base64.StdEncoding.DecodeString(peer.PublicKey)
 		if err != nil {
-			return "", fmt.Errorf("failed to decode public key: %v", err)
+			return "", fmt.Errorf("failed to decode public key: %w", err)
+		}
+		if len(publicKeyBytes) != 32 {
+			return "", fmt.Errorf("invalid peer public key length: got %d bytes, want 32", len(publicKeyBytes))
+		}
+		if peer.Endpoint == "" {
+			return "", fmt.Errorf("peer endpoint is required")
+		}
+		if len(peer.AllowedIPs) == 0 {
+			return "", fmt.Errorf("peer must have at least one allowed IP")
 		}
 
 		b.WriteString("\npublic_key=")
@@ -202,7 +214,10 @@ func genIpcString(cfg *DeviceConfig) (string, error) {
 		if peer.PresharedKey != "" {
 			presharedKeyBytes, err := base64.StdEncoding.DecodeString(peer.PresharedKey)
 			if err != nil {
-				return "", fmt.Errorf("failed to decode preshared key: %v", err)
+				return "", fmt.Errorf("failed to decode preshared key: %w", err)
+			}
+			if len(presharedKeyBytes) != 32 {
+				return "", fmt.Errorf("invalid preshared key length: got %d bytes, want 32", len(presharedKeyBytes))
 			}
 
 			b.WriteString("\npreshared_key=")
@@ -224,9 +239,16 @@ func FallbackParser(ctx context.Context, y smart.YAMLNode) (transport.StreamDial
 		return nil, "", fmt.Errorf("failed to map yaml to config: %v", err)
 	}
 
+	if len(cfg.Address) == 0 {
+		return nil, "", fmt.Errorf("at least one tunnel address is required")
+	}
+	if len(cfg.Peers) == 0 {
+		return nil, "", fmt.Errorf("at least one peer is required")
+	}
+
 	ipc, err := genIpcString(cfg)
 	if err != nil {
-		return nil, "", fmt.Errorf("faield to generate ipc config: %v", err)
+		return nil, "", fmt.Errorf("failed to generate IPC config: %w", err)
 	}
 
 	var prefixes []netip.Prefix
@@ -249,6 +271,9 @@ func FallbackParser(ctx context.Context, y smart.YAMLNode) (transport.StreamDial
 
 	if cfg.Mtu == 0 {
 		cfg.Mtu = 1408
+	}
+	if cfg.Mtu < 1 || cfg.Mtu > 65535 {
+		return nil, "", fmt.Errorf("invalid MTU %d: must be between 1 and 65535", cfg.Mtu)
 	}
 
 	dialer, err := NewStreamDialer(DialerOptions{
