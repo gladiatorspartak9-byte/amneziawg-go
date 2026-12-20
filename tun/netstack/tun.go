@@ -52,6 +52,7 @@ type netTun struct {
 	notifyHandle   *channel.NotificationHandle
 	incomingPacket chan *buffer.View
 	queueMu        sync.Mutex
+	writeMu        sync.RWMutex
 	done           chan struct{}
 	closeOnce      sync.Once
 	mtu            int
@@ -62,6 +63,17 @@ type netTun struct {
 type Net netTun
 
 func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device, *Net, error) {
+	if mtu <= 0 || mtu > 65535 {
+		return nil, nil, fmt.Errorf("invalid MTU %d: must be between 1 and 65535", mtu)
+	}
+	for _, ip := range localAddresses {
+		if !ip.IsValid() {
+			return nil, nil, fmt.Errorf("invalid local address %q", ip)
+		}
+		if ip.Is6() && mtu < 1280 {
+			return nil, nil, fmt.Errorf("IPv6 requires an MTU of at least 1280, got %d", mtu)
+		}
+	}
 	opts := stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol6, icmp.NewProtocol4},
@@ -183,6 +195,13 @@ func (tun *netTun) Read(buf [][]byte, sizes []int, offset int) (int, error) {
 }
 
 func (tun *netTun) Write(buf [][]byte, offset int) (int, error) {
+	tun.writeMu.RLock()
+	defer tun.writeMu.RUnlock()
+	select {
+	case <-tun.done:
+		return 0, os.ErrClosed
+	default:
+	}
 	for _, buf := range buf {
 		packet := buf[offset:]
 		if len(packet) == 0 {
@@ -254,6 +273,9 @@ func (tun *netTun) Close() error {
 	tun.closeOnce.Do(func() {
 		// Unblock Read and any in-flight WriteNotify before tearing down gVisor.
 		close(tun.done)
+		// Serialize stack teardown with packet injection from Write.
+		tun.writeMu.Lock()
+		defer tun.writeMu.Unlock()
 		tun.stack.RemoveNIC(1)
 		tun.stack.Close()
 		tun.ep.RemoveNotify(tun.notifyHandle)
