@@ -47,9 +47,26 @@ func (l *UAPIListener) Accept() (net.Conn, error) {
 	case <-l.done:
 		return nil, net.ErrClosed
 	case conn := <-l.connNew:
-		return conn, nil
+		// Close may become ready at the same time as connNew. A select may
+		// choose either case, so re-check shutdown before handing ownership
+		// of the accepted connection to the caller.
+		select {
+		case <-l.done:
+			if conn != nil {
+				_ = conn.Close()
+			}
+			return nil, net.ErrClosed
+		default:
+			return conn, nil
+		}
 	case err := <-l.connErr:
-		return nil, err
+		// Do not surface a stale listener error after shutdown has started.
+		select {
+		case <-l.done:
+			return nil, net.ErrClosed
+		default:
+			return nil, err
+		}
 	}
 }
 
