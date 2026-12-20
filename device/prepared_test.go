@@ -14,6 +14,12 @@ func newPreparedTestDevice(t *testing.T) (*Device, string) {
 	cfgs, _ := genConfigs(t)
 	binds := bindtest.NewChannelBinds()
 	tunDevice := tuntest.NewChannelTUN()
+	// ChannelTUN emits EventUp at construction. Drain it so the device remains
+	// down until the test explicitly exercises PrepareUp.
+	select {
+	case <-tunDevice.TUN().Events():
+	default:
+	}
 	dev := NewDevice(tunDevice.TUN(), binds[0], NewLogger(LogLevelError, "prepared-test: "))
 	t.Cleanup(dev.Close)
 	if err := dev.IpcSet(cfgs[0]); err != nil {
