@@ -305,6 +305,17 @@ func (peer *Peer) markEndpointSrcForClearing() {
 }
 
 
+func (device *Device) hasReservedPeer() bool {
+	device.peers.RLock()
+	defer device.peers.RUnlock()
+	for _, peer := range device.peers.keyMap {
+		if peer.reserved.Load() != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // applyReservedField writes Cloudflare's 24-bit routing tag into the three
 // reserved bytes of a known WireGuard frame. Callers must pass the actual
 // protocol frame (not a mixed batch containing AmneziaWG junk packets).
