@@ -634,12 +634,18 @@ func CreateTUNFromFile(file *os.File, mtu int) (Device, error) {
 
 // CreateUnmonitoredTUNFromFD creates a Device from the provided file
 // descriptor.
+// CreateUnmonitoredTUNFromFD takes ownership of fd on entry. It closes the
+// descriptor on every error path; callers must not close fd after an error.
 func CreateUnmonitoredTUNFromFD(fd int) (Device, string, error) {
-	err := unix.SetNonblock(fd, true)
-	if err != nil {
+	if err := unix.SetNonblock(fd, true); err != nil {
+		_ = unix.Close(fd)
 		return nil, "", err
 	}
 	file := os.NewFile(uintptr(fd), "/dev/tun")
+	if file == nil {
+		_ = unix.Close(fd)
+		return nil, "", errors.New("os.NewFile returned nil for TUN fd")
+	}
 	tun := &NativeTun{
 		tunFile:     file,
 		events:      make(chan Event, 5),
@@ -650,11 +656,12 @@ func CreateUnmonitoredTUNFromFD(fd int) (Device, string, error) {
 	}
 	name, err := tun.Name()
 	if err != nil {
+		_ = tun.Close()
 		return nil, "", err
 	}
-	err = tun.initFromFlags(name)
-	if err != nil {
+	if err = tun.initFromFlags(name); err != nil {
+		_ = tun.Close()
 		return nil, "", err
 	}
-	return tun, name, err
+	return tun, name, nil
 }
